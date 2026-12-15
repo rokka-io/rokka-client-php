@@ -3,6 +3,7 @@
 namespace Rokka\Client;
 
 use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\Psr7\Uri;
 use Psr\Http\Message\ResponseInterface;
@@ -973,6 +974,68 @@ class Image extends Base
     }
 
     /**
+     * Purge several source images (up to 100) from the CDN and render caches.
+     *
+     * Only available on paid accounts. One call purges the images in order, as many as the CDN takes at once and the
+     * organization's hourly limit allows (both counted in CDN paths, one per stack and options an image was rendered
+     * with). The rest comes back as 'pending', with 'retry_after', the seconds to wait before purging those.
+     *
+     * With $maxWait, the method waits that long at most and calls again with 'pending' until nothing is left. Without,
+     * call it again with 'pending' yourself.
+     *
+     * @param array<int, string> $hashes       Image hashes
+     * @param string             $organization Optional organization name
+     * @param int                $maxWait      Seconds to wait for pending images in total, 0 to make one call only
+     *
+     * @throws GuzzleException If the request fails for another reason than the limits
+     *
+     * @return array{items: array<int, string>, done: array<int, string>, pending: array<int, string>, invalid: array<int, mixed>, retry_after: int|null} 'items' are the CDN paths purged, 'invalid' the entries that are not a hash
+     */
+    public function deleteSourceImagesCache(array $hashes, $organization = '', int $maxWait = 0): array
+    {
+        $path = implode('/', [
+            self::SOURCEIMAGE_RESOURCE,
+            $this->getOrganizationName($organization),
+            'cache',
+            'delete',
+        ]);
+
+        $result = ['items' => [], 'done' => [], 'pending' => array_values($hashes), 'invalid' => [], 'retry_after' => null];
+        $waited = 0;
+        $first = true;
+        while (true) {
+            try {
+                $response = $this->call('POST', $path, ['json' => $result['pending']]);
+            } catch (BadResponseException $e) {
+                // 429: nothing could be done now, 503: the CDN refused. Both say what is pending and when to retry.
+                $response = $e->getResponse();
+                if (429 !== $response->getStatusCode() && 503 !== $response->getStatusCode()) {
+                    throw $e;
+                }
+            }
+
+            $decoded = json_decode((string) $response->getBody(), true);
+            if (!\is_array($decoded)) {
+                $decoded = [];
+            }
+            $result['items'] = array_merge($result['items'], self::stringList($decoded['items'] ?? []));
+            $result['done'] = array_merge($result['done'], self::stringList($decoded['done'] ?? []));
+            if ($first && isset($decoded['invalid']) && \is_array($decoded['invalid'])) {
+                $result['invalid'] = array_values($decoded['invalid']);
+            }
+            $first = false;
+            $result['pending'] = self::stringList($decoded['pending'] ?? []);
+            $result['retry_after'] = $response->hasHeader('Retry-After') ? max(0, (int) $response->getHeaderLine('Retry-After')) : null;
+
+            if ([] === $result['pending'] || null === $result['retry_after'] || $waited + $result['retry_after'] > $maxWait) {
+                return $result;
+            }
+            sleep($result['retry_after']);
+            $waited += $result['retry_after'];
+        }
+    }
+
+    /**
      * Get the source image alias for the given name.
      *
      * @param string $alias        The alias name
@@ -1472,6 +1535,14 @@ class Image extends Base
         $return = array_pop($parts);
 
         return $return;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private static function stringList(mixed $values): array
+    {
+        return \is_array($values) ? array_values(array_filter($values, 'is_string')) : [];
     }
 
     /**
