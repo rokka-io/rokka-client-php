@@ -77,6 +77,70 @@ class ImageApiTest extends \PHPUnit\Framework\TestCase
         $this->assertSame([], $image->deleteSourceImageCache('abc123'));
     }
 
+    public function testDeleteSourceImagesCacheMakesOneCall(): void
+    {
+        $body = '{"items":["/stack/abc123*"],"done":["abc123"],"pending":["def456"],"invalid":["nope"]}';
+        $image = $this->makeClient([new Response(200, ['Retry-After' => '12'], $body)]);
+
+        $result = $image->deleteSourceImagesCache(['abc123', 'def456', 'nope']);
+
+        $this->assertSame([
+            'items' => ['/stack/abc123*'],
+            'done' => ['abc123'],
+            'pending' => ['def456'],
+            'invalid' => ['nope'],
+            'retry_after' => 12,
+        ], $result);
+        $this->assertCount(1, $this->history);
+        $req = $this->history[0]['request'];
+        $this->assertSame('POST', $req->getMethod());
+        $this->assertSame('/sourceimages/testorg/cache/delete', $req->getUri()->getPath());
+        $this->assertSame('["abc123","def456","nope"]', (string) $req->getBody());
+    }
+
+    public function testDeleteSourceImagesCacheWaitsForPending(): void
+    {
+        $image = $this->makeClient([
+            new Response(200, ['Retry-After' => '0'], '{"items":["/a/abc123*"],"done":["abc123"],"pending":["def456","0a0a0a"],"invalid":[]}'),
+            // nothing could be done in this round
+            new Response(429, ['Retry-After' => '0'], '{"status":"too many requests","done":[],"pending":["def456","0a0a0a"],"invalid":[]}'),
+            new Response(200, [], '{"items":["/a/def456*"],"done":["def456","0a0a0a"],"pending":[],"invalid":[]}'),
+        ]);
+
+        $result = $image->deleteSourceImagesCache(['abc123', 'def456', '0a0a0a'], '', 60);
+
+        $this->assertSame([
+            'items' => ['/a/abc123*', '/a/def456*'],
+            'done' => ['abc123', 'def456', '0a0a0a'],
+            'pending' => [],
+            'invalid' => [],
+            'retry_after' => null,
+        ], $result);
+        $this->assertCount(3, $this->history);
+        $this->assertSame('["def456","0a0a0a"]', (string) $this->history[2]['request']->getBody());
+    }
+
+    public function testDeleteSourceImagesCacheStopsBeforeWaitingTooLong(): void
+    {
+        $image = $this->makeClient([
+            new Response(429, ['Retry-After' => '1800'], '{"status":"too many requests","done":[],"pending":["abc123"],"invalid":[]}'),
+        ]);
+
+        $result = $image->deleteSourceImagesCache(['abc123'], '', 60);
+
+        $this->assertSame(['abc123'], $result['pending']);
+        $this->assertSame(1800, $result['retry_after']);
+        $this->assertCount(1, $this->history);
+    }
+
+    public function testDeleteSourceImagesCacheThrowsOnOtherErrors(): void
+    {
+        $image = $this->makeClient([new Response(403, [], '{"error":"paying customers only"}')]);
+
+        $this->expectException(\GuzzleHttp\Exception\ClientException::class);
+        $image->deleteSourceImagesCache(['abc123']);
+    }
+
     public function testDownloadSourceImagesAsZip(): void
     {
         $zipBytes = "PK\x03\x04fake-zip-content";
