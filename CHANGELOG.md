@@ -9,6 +9,7 @@ This document mainly describes API changes important to users of this library.
 ## Unreleased
 
 * Add `\Rokka\Client\Image::deleteSourceImagesCache` to purge up to 100 source images from the CDN cache in one call (`POST /sourceimages/{org}/cache/delete`, paid feature). It returns the purged CDN paths and the `done`, `pending` and `invalid` hashes with `retry_after`; with `$maxWait` it calls again with `pending` after the seconds the API asks for.
+* Docs: `deleteStackCache` is limited to 10 calls per hour and `deleteSourceImageAliasCache` to 20 (rokka raised both). `deleteSourceImageCache` and `deleteSourceImageAliasCache` purge at most 15 CDN paths per call; their docblocks say how to purge the rest.
 
 * **Security:** `Image::uploadSourceImage()` percent-encodes `"`, `\`, CR, LF and NUL in the file name (`"` → `%22`, like browsers do), so a file name can't add parameters or headers to the multipart upload request. [ROKKA-325](https://track.liip.ch/issue/ROKKA-325)
 * **Security:** `Image::uploadSourceImage()` and `uploadSourceImageByUrl()` throw an `\InvalidArgumentException` for `meta_dynamic` names other than `[a-z0-9_]+`. [ROKKA-325](https://track.liip.ch/issue/ROKKA-325)

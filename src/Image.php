@@ -644,7 +644,7 @@ class Image extends Base
      * Purge a stack from the CDN cache.
      *
      * Pass `'*'` as the stack name to invalidate the entire organization's cache.
-     * Limited to 5 invocations per hour. Larger orgs are blocked from using this — clear stack
+     * Limited to 10 invocations per hour. Larger orgs are blocked from using this — clear stack
      * names with `deleteStack`/`createStack` are the preferred approach.
      *
      * @param string $stackName    Stack name, or `'*'` for the whole organization
@@ -939,6 +939,10 @@ class Image extends Base
      *
      * Only available on paid accounts. Free accounts will receive a 403 response.
      *
+     * The CDN purges one path per stack and options the image was rendered with, at most 15 at a time, and an
+     * organization can purge 75 paths per hour. If the image has more paths than fit, one call purges only the first
+     * ones and returns those. Use `deleteSourceImagesCache([$hash], $organization, $maxWait)` to purge all of them.
+     *
      * @param string $hash         The Image hash
      * @param string $organization Optional organization name
      *
@@ -1007,7 +1011,8 @@ class Image extends Base
             try {
                 $response = $this->call('POST', $path, ['json' => $result['pending']]);
             } catch (BadResponseException $e) {
-                // 429: nothing could be done now, 503: the CDN refused. Both say what is pending and when to retry.
+                // 429: nothing could be done now, 503: the CDN refused or a render cache couldn't be deleted. Both say
+                // what is pending and when to retry.
                 $response = $e->getResponse();
                 if (429 !== $response->getStatusCode() && 503 !== $response->getStatusCode()) {
                     throw $e;
@@ -1148,7 +1153,12 @@ class Image extends Base
     /**
      * Purge an alias from the CDN cache.
      *
-     * Only available on paid accounts (rate-limited to 10 calls/hour).
+     * Only available on paid accounts (rate-limited to 20 calls/hour).
+     *
+     * The CDN purges one path per stack and options the alias was rendered with, at most 15 at a time. If the alias
+     * has more, one call purges only the first ones and returns those: call again after about 30 seconds for the
+     * rest, until it returns an empty array. Each call counts against the hourly limit. While the CDN is still busy
+     * with earlier purges of the organization, the API answers 429 and this method throws.
      *
      * @param string $alias        The alias name
      * @param string $organization Optional organization name
